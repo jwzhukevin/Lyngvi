@@ -1,0 +1,203 @@
+#!/bin/bash
+# 生成用户级启动器：给 Chrome / Claude 桌面版加 --no-sandbox，并放一个"Claude Code"终端入口。
+# 写在 /config/.local/share/applications，优先级高于系统文件，软件升级不会覆盖。
+H=/config
+APPS="$H/.local/share/applications"
+# 全流量已由 sing-box TUN 透明代理接管，不传明文 --proxy-server；仅保留沙箱、美区语言、HiDPI 与防 WebRTC 泄漏参数
+SCALE="${GDK_SCALE:-$(cat /run/s6/container_environment/GDK_SCALE 2>/dev/null || echo 2)}"
+SCALE_FLAG=""; [ "$SCALE" != "1" ] && SCALE_FLAG=" --force-device-scale-factor=${SCALE}"
+EXTRA_FLAGS="--no-sandbox --lang=en-US --force-webrtc-ip-handling-policy=disable_non_proxied_udp${SCALE_FLAG}"
+# Claude Desktop 在 XFCE 下需显式指定 gnome-libsecret，Electron safeStorage 才会持久化 OAuth token，避免每次重弹 Approve
+CLAUDE_FLAGS="${EXTRA_FLAGS} --password-store=gnome-libsecret"
+# Chrome/Chromium 额外加 --password-store=basic 避免刚开机时弹出 GNOME Keyring 解锁授权窗
+CHROME_FLAGS="${EXTRA_FLAGS} --password-store=basic --no-first-run --no-default-browser-check --disable-gpu --enable-features=HighEfficiencyModeAvailable"
+mkdir -p "$APPS" "$H/Desktop"
+
+for f in /usr/share/applications/*[Cc]laude*.desktop \
+         /usr/share/applications/google-chrome.desktop \
+         /usr/share/applications/com.google.Chrome.desktop \
+         /usr/share/applications/chromium.desktop; do
+  [ -f "$f" ] || continue
+  base="$(basename "$f")"
+  # 已安装 Google Chrome 时不在桌面放多余的 Chromium 图标（仅在无 Chrome 时作为兜底）
+  if [ "$base" = "chromium.desktop" ] && command -v google-chrome-stable >/dev/null 2>&1; then
+    rm -f "$H/Desktop/chromium.desktop"
+    continue
+  fi
+  flags="$EXTRA_FLAGS"
+  case "$base" in
+    *[Cc]laude*) flags="$CLAUDE_FLAGS" ;;
+    *chrome*|*Chrome*|*chromium*) flags="$CHROME_FLAGS" ;;
+  esac
+  # 在每一行 Exec= 的可执行文件后面插入沙箱、语言与防弹窗参数（已有则不重复）
+  sed -E "/--no-sandbox/!s#^(Exec=[^ ]+)#\1 ${flags}#" "$f" > "$APPS/$base"
+  # XFCE 桌面标签宽度有限，"Google Chrome" 会被截断成 Google Chro...，统一缩短为 Google
+  if [ "$base" = "google-chrome.desktop" ]; then
+    sed -i -E 's/^Name(\[[^]]*\])?=.*/Name=Google/' "$APPS/$base"
+  fi
+  # 避免桌面同时出现 google-chrome.desktop 和 com.google.Chrome.desktop 两个重复图标
+  [ "$base" = "com.google.Chrome.desktop" ] || cp "$APPS/$base" "$H/Desktop/"
+done
+
+cat > "$APPS/claude-code.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Claude Code
+Exec=xfce4-terminal --working-directory=/workspace/code -e "bash -lc '/config/.local/bin/claude --chrome; exec bash'"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+cp "$APPS/claude-code.desktop" "$H/Desktop/"
+
+# Workspace：接替桌面上的 Home 图标，直接打开容器工作区 /workspace（code / projects / Desktop / Downloads 都在它下面）
+cat > "$APPS/workspace.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Workspace
+Comment=Open /workspace
+Exec=thunar /workspace
+Icon=user-home
+Terminal=false
+Categories=System;FileManager;
+EOF
+cp "$APPS/workspace.desktop" "$H/Desktop/"
+
+BROWSER_BIN="/usr/bin/google-chrome-stable"
+[ -x "$BROWSER_BIN" ] || BROWSER_BIN="/usr/bin/chromium"
+cat > "$APPS/claude-duet.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Claude Duet
+Comment=Open Claude Duet Workspace (Web App)
+Exec=${BROWSER_BIN} ${CHROME_FLAGS} --app=https://claude.ai/duet
+Icon=claude-desktop
+Terminal=false
+Categories=Network;Office;
+EOF
+cp "$APPS/claude-duet.desktop" "$H/Desktop/"
+
+# Gemini 桌面客户端（Google 只发了 Win/Mac 原生版，Linux 官方建议用网页装成应用）
+# 用 Chrome 应用模式打开：独立窗口、无地址栏/标签页；图标用 avatar 文件夹生成的系统图标
+cat > "$APPS/gemini.desktop" <<EOF
+[Desktop Entry]
+Type=Application
+Name=Gemini
+Comment=Open Gemini (Web App)
+Exec=${BROWSER_BIN} ${CHROME_FLAGS} --class=gemini.google.com --app=https://gemini.google.com/app
+# 用持久层绝对路径 PNG：镜像 hicolor 图标缓存未更新时 Icon=gemini 会回退成齿轮
+Icon=/config/.local/share/icons/gemini.png
+Terminal=false
+Categories=Network;Office;
+StartupWMClass=gemini.google.com
+EOF
+cp "$APPS/gemini.desktop" "$H/Desktop/"
+
+cat > "$APPS/claude-update.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Update Claude
+Comment=Upgrade Claude Desktop, Claude Code CLI, Chrome, and Claude Extension
+Exec=xfce4-terminal --title="Update Claude" -e "bash -lc '/usr/local/bin/box-update; echo; read -rp \"Press Enter to close...\" _'"
+Icon=system-software-update
+Terminal=false
+Categories=System;Utility;
+EOF
+cp "$APPS/claude-update.desktop" "$H/Desktop/"
+
+# "Update agy"：一次升级 Antigravity IDE + agy CLI（脚本本体在持久层 /config/.local/bin，与 Claude Code 相同的版本目录/软链/保留上一版逻辑）
+if [ -x /usr/local/bin/box-agy-update ]; then
+  cat > "$APPS/agy-update.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Update agy
+Comment=Upgrade Antigravity IDE and agy CLI
+Exec=xfce4-terminal --title="Update agy" -e "bash -lc '/usr/local/bin/box-agy-update; echo; read -rp \"Press Enter to close...\" _'"
+Icon=system-software-update
+Terminal=false
+Categories=System;Utility;
+EOF
+  cp "$APPS/agy-update.desktop" "$H/Desktop/"
+  chmod +x "$H/Desktop/agy-update.desktop" 2>/dev/null || true
+  chown 1000:1000 "$H/Desktop/agy-update.desktop" "$APPS/agy-update.desktop" 2>/dev/null || true
+fi
+
+# arm64 上如果只有 Chromium，把 Claude Code 写给 Chrome 的插件连接配置同步一份给 Chromium
+SRC="$H/.config/google-chrome/NativeMessagingHosts"
+if ! command -v google-chrome-stable >/dev/null && command -v chromium >/dev/null && [ -d "$SRC" ]; then
+  mkdir -p "$H/.config/chromium/NativeMessagingHosts"
+  cp -f "$SRC"/*.json "$H/.config/chromium/NativeMessagingHosts/" 2>/dev/null || true
+fi
+
+chmod +x "$H/Desktop/"*.desktop 2>/dev/null || true
+# 保留桌面图标坐标缓存（icons.screen*.yaml），不再每次启动清空重排
+chown -R 1000:1000 "$H/.local" "$H/Desktop" "$H/.config" 2>/dev/null || true
+
+# 若桌面会话已启动，立即把所有 .desktop 标记为 XFCE 信任启动器并刷新桌面图标排序
+if command -v gio >/dev/null 2>&1; then
+  su -s /bin/bash abc -c '
+    pid="$(pgrep -n xfce4-session 2>/dev/null || true)"
+    [ -n "$pid" ] || exit 0
+    eval "$(tr "\0" "\n" <"/proc/$pid/environ" 2>/dev/null | grep -E "^(DISPLAY|XAUTHORITY|DBUS_SESSION_BUS_ADDRESS)=" | sed "s/^/export /")"
+    [ -n "${DBUS_SESSION_BUS_ADDRESS:-}" ] || exit 0
+    for f in /config/Desktop/*.desktop /config/.local/share/applications/*.desktop; do
+      [ -f "$f" ] || continue
+      sum="$(sha256sum "$f" | awk "{print \$1}")"
+      gio set -t string "$f" metadata::xfce-exe-checksum "$sum" 2>/dev/null || true
+    done
+    xfdesktop --quit >/dev/null 2>&1 || true
+    sleep 1
+    # 不删除 icons.screen*.yaml：保留用户固定的图标坐标
+    nohup xfdesktop >/dev/null 2>&1 </dev/null &
+  ' || true
+fi
+
+# ===== 追加：Antigravity IDE / Gemini CLI 桌面入口 =====
+if [ -x /usr/local/bin/antigravity-ide ]; then
+  # %u + MimeType：注册 antigravity-ide:// 自定义协议，浏览器 OAuth 回调页的 "Click here" 才能唤起 IDE
+  # NODE_TLS_REJECT_UNAUTHORIZED=0：2.5.5 自带的语言服务器本地 HTTPS 证书（CN=localhost）2026-11-03 已过期，
+  # 主进程连它时报 ConnectError: certificate has expired；关掉校验只是容器内绕过，升级 IDE 后可去掉
+  cat > "$APPS/antigravity-ide.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Antigravity
+Comment=Google Antigravity IDE
+Exec=/usr/bin/env NODE_TLS_REJECT_UNAUTHORIZED=0 antigravity-ide --no-sandbox --lang=en-US --force-webrtc-ip-handling-policy=disable_non_proxied_udp --open-url %u
+Icon=/config/opt/antigravity/current/resources/app/resources/linux/code.png
+Terminal=false
+Categories=Development;
+MimeType=x-scheme-handler/antigravity-ide;
+EOF
+  cp "$APPS/antigravity-ide.desktop" "$H/Desktop/"
+  # 刷新桌面数据库，并把 antigravity-ide:// 的默认处理器设为这个 .desktop（写入 /config/.config/mimeapps.list，随数据卷持久化）
+  update-desktop-database "$APPS" >/dev/null 2>&1 || true
+  su -s /bin/bash abc -c 'HOME=/config XDG_CONFIG_HOME=/config/.config XDG_DATA_HOME=/config/.local/share xdg-mime default antigravity-ide.desktop x-scheme-handler/antigravity-ide' >/dev/null 2>&1 || true
+fi
+if command -v gemini >/dev/null 2>&1; then
+  cat > "$APPS/gemini-cli.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=Gemini CLI
+Comment=Google Gemini CLI
+Exec=xfce4-terminal --title="Gemini" -e "bash -lc 'gemini; exec bash'"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+  cp "$APPS/gemini-cli.desktop" "$H/Desktop/"
+fi
+if command -v agy >/dev/null 2>&1; then
+  cat > "$APPS/agy-cli.desktop" <<'EOF'
+[Desktop Entry]
+Type=Application
+Name=agy CLI
+Comment=Antigravity CLI (agy)
+Exec=xfce4-terminal --title="agy" -e "bash -lc 'agy; exec bash'"
+Icon=utilities-terminal
+Terminal=false
+Categories=Development;
+EOF
+  cp "$APPS/agy-cli.desktop" "$H/Desktop/"
+fi
+chmod +x "$H/Desktop/antigravity-ide.desktop" "$H/Desktop/gemini-cli.desktop" "$H/Desktop/agy-cli.desktop" 2>/dev/null || true
+chown 1000:1000 "$H/Desktop/antigravity-ide.desktop" "$APPS/antigravity-ide.desktop" "$H/Desktop/gemini-cli.desktop" "$APPS/gemini-cli.desktop" "$H/Desktop/agy-cli.desktop" "$APPS/agy-cli.desktop" 2>/dev/null || true

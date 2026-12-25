@@ -1,0 +1,29 @@
+# Local config & proxy ports (copy from .example templates)
+.env
+.env.local
+proxy/sing-box.json
+compose.override.yaml
+instances/
+
+# Personal instance data & runtime mounts
+data/
+chrome-profile/
+Downloads/
+code/
+skills/
+avatar/*
+!avatar/.gitkeep
+
+# Internal notes, caches, build artifacts & logs
+HANDOFF.md
+*.bak
+*.tar.gz
+*.so
+*.log
+__pycache__/
+*.pyc
+tools/input-repro/snap*.txt
+
+# OS junk
+.DS_Store
+Thumbs.db

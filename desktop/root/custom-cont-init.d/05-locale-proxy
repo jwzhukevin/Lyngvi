@@ -1,0 +1,35 @@
+#!/usr/bin/with-contenv bash
+ZONE="${TZ:-America/Los_Angeles}"
+# 1. 锁定容器内时区、地区、语言（取 compose 注入的 TZ）
+#    （地区参数对照表 zbrmKtVdhVjgT5zXcMFrEhIm）
+ln -snf "/usr/share/zoneinfo/$ZONE" /etc/localtime
+printf '%s\n' "$ZONE" > /etc/timezone
+cat > /etc/default/locale <<'EOF'
+LANG=en_US.UTF-8
+LC_ALL=en_US.UTF-8
+LANGUAGE=en_US:en
+EOF
+chmod 444 /etc/timezone /etc/default/locale
+
+# 2. 写入全局环境（全流量由 net/sing-box TUN 透明接管，不暴露明文 HTTP_PROXY 环境变量）
+rm -f /etc/profile.d/99-claudebox-env.sh   # 旧版本的文件名
+cat > /etc/profile.d/99-locale.sh <<EOF
+export TZ="$ZONE"
+export LANG="en_US.UTF-8"
+export LC_ALL="en_US.UTF-8"
+export LANGUAGE="en_US:en"
+EOF
+chmod 644 /etc/profile.d/99-locale.sh
+
+cat > /etc/environment <<EOF
+TZ="$ZONE"
+LANG="en_US.UTF-8"
+LC_ALL="en_US.UTF-8"
+LANGUAGE="en_US:en"
+EOF
+chmod 644 /etc/environment
+
+# 清理旧的 apt 代理配置（流量已由 TUN 透明转发）
+rm -f /etc/apt/apt.conf.d/99proxy
+
+echo "[init] 已锁定时区/语言 ($ZONE / en_US.UTF-8)，网络由透明代理网关接管"

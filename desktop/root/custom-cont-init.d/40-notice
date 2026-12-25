@@ -1,0 +1,38 @@
+#!/usr/bin/with-contenv bash
+# 每次启动：清理历史署名文件、设置壁纸和网页客户端。
+. /usr/local/lib/notice.sh
+H=/config
+DESK_FILE="$H/Desktop/关于本桌面·免费开源.txt"
+rm -f "$H/Desktop/免费开源·禁止商用.txt" "$DESK_FILE" "$H/Desktop/about-this-desktop.desktop" 2>/dev/null || true
+APP="$H/.local/share/applications/about-this-desktop.desktop"
+rm -f "$APP" /etc/profile.d/zz-notice.sh 2>/dev/null || true
+: > /etc/motd
+AUTOSTART="$H/.config/autostart/desktop-wallpaper.desktop"
+
+# 桌面壁纸（无字版）
+WALL_EXEC="/usr/local/bin/box-wallpaper /usr/share/backgrounds/desktop/wallpaper.jpg"
+sed -i '\#/usr/local/share/notice/wallpaper.jpg#d' "$H/.config/xfce4/xfconf/xfce-perchannel-xml/xfce4-desktop.xml" 2>/dev/null || true
+
+mkdir -p "$H/.config/autostart"
+cat > "$AUTOSTART" <<EOS
+[Desktop Entry]
+Type=Application
+Name=Desktop Wallpaper
+Exec=${WALL_EXEC}
+X-GNOME-Autostart-enabled=true
+EOS
+chown abc:abc "$AUTOSTART" 2>/dev/null || true
+
+# 网页客户端：用固定了像素密度的那份网页目录
+WEB=/usr/share/selkies/web-fixed
+if [ -d "$WEB" ]; then
+  dpr="${GDK_SCALE:-2}"; case "$dpr" in ''|*[!0-9.]*) dpr=2 ;; esac
+  sed -i -E "s#/\*dpr\*/[0-9.]+/\*/dpr\*/#/*dpr*/${dpr}/*/dpr*/#" "$WEB/index.html"
+  for f in manifest.json favicon.ico icon.png icon-512.png; do
+    [ -f "/usr/share/selkies/web/$f" ] && cp -f "/usr/share/selkies/web/$f" "$WEB/$f"
+  done
+  # 图标引用加内容版本号（取图片 md5 前 8 位）：换了 avatar 图片后 URL 自动变化，浏览器不会继续用旧缓存
+  v="$(md5sum "$WEB/icon.png" | cut -c1-8)"
+  sed -i -E 's#(icon\.png|icon-512\.png|favicon\.ico)(\?v=[0-9a-f]+)?"#\1?v='"$v"'"#g' "$WEB/index.html" "$WEB/manifest.json"
+  printf '%s' "$WEB" > /run/s6/container_environment/SELKIES_WEB_ROOT
+fi

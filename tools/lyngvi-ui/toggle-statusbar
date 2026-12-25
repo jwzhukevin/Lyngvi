@@ -1,0 +1,15 @@
+#!/bin/bash
+set -u
+# Lyngvi: toggle the second GTK status row.
+# Notify panel-statusbar via SIGUSR1 for instant sync (2s fallback handles manual flag edits).
+FLAG="${HOME:-/config}/.local/state/goldcage-statusbar.hidden"
+mkdir -p "$(dirname "$FLAG")"
+if [ -e "$FLAG" ]; then
+  rm -f "$FLAG"
+else
+  touch "$FLAG"
+fi
+if [ -r /tmp/goldcage-statusbar.lock ]; then
+  pid="$(head -n1 /tmp/goldcage-statusbar.lock 2>/dev/null)"
+  case "$pid" in ''|*[!0-9]*) ;; *) kill -USR1 "$pid" 2>/dev/null || true ;; esac
+fi

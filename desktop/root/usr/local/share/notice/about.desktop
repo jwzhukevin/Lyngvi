@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=关于本桌面
+Comment=
+Exec=mousepad /usr/local/share/notice/notice.txt
+Icon=help-about
+Terminal=false
+Categories=System;

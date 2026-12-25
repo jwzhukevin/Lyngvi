@@ -1,0 +1,8 @@
+[Xfce Panel]
+Type=X-XFCE-PanelPlugin
+Name=Smart Window Buttons
+Comment=Adaptive variable-width window buttons with smart compression and icon fallback
+Icon=org.xfce.panel.tasklist
+X-XFCE-Module=smarttasklist
+X-XFCE-Internal=TRUE
+X-XFCE-API=2.0
