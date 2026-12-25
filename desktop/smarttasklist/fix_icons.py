@@ -106,6 +106,44 @@ SVGS = {
 }
 
 
+def _write_icon_pack(dest_dir):
+    os.makedirs(dest_dir, exist_ok=True)
+    for name, svg in SVGS.items():
+        for fn in (f"{name}.svg", f"{name}-symbolic.svg"):
+            p = os.path.join(dest_dir, fn)
+            with open(p, "w", encoding="utf-8", newline="\n") as f:
+                f.write(svg)
+
+
+def _recolor_svg_file(fp):
+    try:
+        with open(fp, "r", encoding="utf-8", errors="ignore") as f:
+            txt = f.read()
+        if "#444444" in txt:
+            with open(fp, "w", encoding="utf-8", newline="\n") as f:
+                f.write(txt.replace("#444444", "#e5e9f0"))
+            return True
+    except OSError:
+        pass
+    return False
+
+
+def _materialize_symbolic_dir(sym):
+    if not os.path.islink(sym):
+        return 0
+    target = os.path.realpath(sym)
+    os.unlink(sym)
+    if not os.path.isdir(target):
+        return 0
+    shutil.copytree(target, sym, symlinks=False)
+    changed = 0
+    for r, _ds, fs in os.walk(sym):
+        for fn in fs:
+            if fn.endswith(".svg") and _recolor_svg_file(os.path.join(r, fn)):
+                changed += 1
+    return changed
+
+
 def install_user_icons():
     base = "/config/.local/share/icons/Papirus-Dark"
     subdirs = [
@@ -121,13 +159,7 @@ def install_user_icons():
         "32x32/symbolic/actions",
     ]
     for sd in subdirs:
-        d = os.path.join(base, sd)
-        os.makedirs(d, exist_ok=True)
-        for name, svg in SVGS.items():
-            for fn in (f"{name}.svg", f"{name}-symbolic.svg"):
-                p = os.path.join(d, fn)
-                with open(p, "w", encoding="utf-8", newline="\n") as f:
-                    f.write(svg)
+        _write_icon_pack(os.path.join(base, sd))
     sys_idx = "/usr/share/icons/Papirus-Dark/index.theme"
     usr_idx = os.path.join(base, "index.theme")
     if os.path.isfile(sys_idx) and not os.path.exists(usr_idx):
@@ -141,35 +173,12 @@ def fix_system_papirus_dark():
         return
     for entry in os.listdir(root):
         sub = os.path.join(root, entry)
-        if not os.path.isdir(sub):
-            continue
-        sym = os.path.join(sub, "symbolic")
-        if os.path.islink(sym):
-            target = os.path.realpath(sym)
-            os.unlink(sym)
-            if os.path.isdir(target):
-                shutil.copytree(target, sym, symlinks=False)
-                for r, _ds, fs in os.walk(sym):
-                    for fn in fs:
-                        if fn.endswith(".svg"):
-                            fp = os.path.join(r, fn)
-                            try:
-                                with open(fp, "r", encoding="utf-8", errors="ignore") as f:
-                                    txt = f.read()
-                                if "#444444" in txt:
-                                    txt = txt.replace("#444444", "#e5e9f0")
-                                    with open(fp, "w", encoding="utf-8", newline="\n") as f:
-                                        f.write(txt)
-                            except OSError:
-                                pass
+        if os.path.isdir(sub):
+            _materialize_symbolic_dir(os.path.join(sub, "symbolic"))
     for sd in ("16x16/symbolic/actions", "22x22/symbolic/actions", "24x24/symbolic/actions", "32x32/symbolic/actions"):
         d = os.path.join(root, sd)
         if os.path.isdir(d):
-            for name, svg in SVGS.items():
-                for fn in (f"{name}.svg", f"{name}-symbolic.svg"):
-                    p = os.path.join(d, fn)
-                    with open(p, "w", encoding="utf-8", newline="\n") as f:
-                        f.write(svg)
+            _write_icon_pack(d)
     subprocess.run(["gtk-update-icon-cache", "-f", root], check=False)
     subprocess.run(["gtk-update-icon-cache", "-f", "/config/.local/share/icons/Papirus-Dark"], check=False)
 

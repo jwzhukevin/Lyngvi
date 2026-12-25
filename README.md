@@ -157,6 +157,7 @@ Lyngvi/
 ├── desktop/                  # 桌面镜像构建与初始化脚本（含 smarttasklist 源码）
 ├── proxy/                    # sing-box 透明代理配置模板与 resolv.conf
 ├── tools/lyngvi-ui/          # 通用 UI 美化脚本、提示卡与状态栏开关
+├── tests/                    # 核心逻辑单元测试（Python/C）与变异测试套件
 ├── docs/                     # 架构说明、输入处理文档与品牌视觉资源
 ├── windows/                  # Windows 宿主机辅助脚本
 ├── mac/                      # macOS 宿主机辅助脚本
@@ -164,6 +165,20 @@ Lyngvi/
 ```
 
 更多底层架构细节请参阅 [docs/architecture.md](docs/architecture.md) 与 [docs/input-drop.md](docs/input-drop.md)。
+
+---
+
+## 测试与代码健康
+
+仓库内置无第三方依赖的核心单元测试（Python + C）与自动化变异测试脚本：
+
+```bash
+# 运行 Python 核心逻辑单元测试
+python3 -m unittest discover -s tests -v
+
+# 运行 Python + C 自动化变异测试（门槛 >= 85%）
+python3 tests/mutation_test.py
+```
 
 ---
 

@@ -23,8 +23,8 @@ RUN set -eux; \
     retry apt-get update; \
     retry env DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends \
         gcc libc6-dev pkg-config libxfce4panel-2.0-dev libxfce4windowing-0-dev libxfce4ui-2-dev libgtk-3-dev
-COPY smarttasklist/smarttasklist.c /src/
-RUN gcc -shared -fPIC -O2 -Wall -Wextra -o /src/libsmarttasklist.so /src/smarttasklist.c \
+COPY smarttasklist/smarttasklist.c smarttasklist/tasklist_layout.h /src/
+RUN gcc -shared -fPIC -O2 -Wall -Wextra -Werror -o /src/libsmarttasklist.so /src/smarttasklist.c \
         $(pkg-config --cflags --libs libxfce4panel-2.0 libxfce4windowing-0 libxfce4windowingui-0 gtk+-3.0)
 
 

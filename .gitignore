@@ -19,6 +19,7 @@ HANDOFF.md
 *.bak
 *.tar.gz
 *.so
+*.out
 *.log
 __pycache__/
 *.pyc

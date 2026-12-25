@@ -456,6 +456,22 @@ def fmt_rate(n):
             return ("%.0f%s" if unit == "B/s" or val >= 100 else "%.1f%s") % (val, unit)
 
 
+def _width_tier_for_width(width):
+    if width >= 910:
+        return 0
+    if width >= 780:
+        return 1
+    return 2
+
+
+def _cpu_style_for_pct(pct):
+    if pct >= 80.0:
+        return "cpu-high", "tip-err", "High"
+    if pct >= 50.0:
+        return "cpu-warn", "tip-warn", "Elevated"
+    return "cpu-ok", "tip-ok", "Normal"
+
+
 def fmt_bytes(n):
     n = max(0.0, float(n))
     for threshold, unit, decimals in BYTE_UNITS:
@@ -622,38 +638,63 @@ def trigger_ip_refresh(min_interval):
     return start_seq
 
 
+def _ip_str(j, key):
+    return str(j.get(key) or "").strip()
+
+
+def _format_ip_location(city, region, cc):
+    if city and cc:
+        return "%s, %s" % (city, cc)
+    for part in (city, region, cc):
+        if part:
+            return part
+    return "Unknown"
+
+
+def parse_ip_response(j, now=None):
+    cc, ip = _ip_str(j, "country"), _ip_str(j, "ip")
+    city, region = _ip_str(j, "city"), _ip_str(j, "region")
+    org, host = _ip_str(j, "org"), _ip_str(j, "hostname")
+    tz, postal = _ip_str(j, "timezone"), _ip_str(j, "postal")
+    loc_text = _format_ip_location(city, region, cc)
+    area = " · ".join(x for x in (city, region, cc) if x) or "-"
+    tz_pos = "  ".join(x for x in (tz, postal) if x) or "-"
+    return {
+        "text": ("%s · %s" % (loc_text, ip)) if ip else loc_text,
+        "last": time.time() if now is None else now,
+        "ok": True,
+        "data": {
+            "ip": ip or "-",
+            "area": area,
+            "tz_pos": tz_pos,
+            "org": org or "-",
+            "host": host,
+        },
+    }
+
+
+def format_ip_error(prev_text, now=None):
+    if "Locating" in prev_text or "Refreshing" in prev_text:
+        text = "Location unavailable"
+    else:
+        text = prev_text
+    return {
+        "text": text,
+        "last": time.time() if now is None else now,
+        "ok": False,
+        "data": None,
+    }
+
+
 def fetch_ip_once(prev_text):
     import urllib.request
     try:
         req = urllib.request.Request(IP_URL, headers={"User-Agent": "curl/8"})
         with urllib.request.urlopen(req, timeout=8) as r:
             j = json.load(r)
-        cc, ip = j.get("country", ""), j.get("ip", "")
-        city, region, org = j.get("city", ""), j.get("region", ""), j.get("org", "")
-        tz, postal, host = j.get("timezone", ""), j.get("postal", ""), j.get("hostname", "")
-        loc_text = "%s, %s" % (city, cc) if city and cc else (city or region or cc)
-        area = " · ".join(x for x in (city, region, cc) if x)
-        tz_pos = "  ".join(x for x in (tz, postal) if x) or "-"
-        return {
-            "text": "%s · %s" % (loc_text, ip),
-            "last": time.time(),
-            "ok": True,
-            "data": {
-                "ip": ip or "-",
-                "area": area or "-",
-                "tz_pos": tz_pos,
-                "org": org or "-",
-                "host": host or "",
-            },
-        }
+        return parse_ip_response(j)
     except Exception:
-        text = "Location unavailable" if ("Locating" in prev_text or "Refreshing" in prev_text) else prev_text
-        return {
-            "text": text,
-            "last": time.time(),
-            "ok": False,
-            "data": None,
-        }
+        return format_ip_error(prev_text)
 
 
 def ip_worker():
@@ -739,6 +780,20 @@ class _X11Client:
         finally:
             xlib.XFree(prop_ptr)
 
+    def _intern_atom(self, xlib, dpy, name):
+        atom = self._atoms.get(name)
+        if atom is None:
+            atom = xlib.XInternAtom(dpy, name, False)
+            self._atoms[name] = atom
+        return atom
+
+    def _is_visible_on_ws(self, win, cur_ws, skip_atom, hidden_atom):
+        ws = self._get_ulong_prop(win, b"_NET_WM_DESKTOP", 1)
+        if ws and ws[0] != cur_ws and ws[0] != 0xFFFFFFFF:
+            return False
+        states = self._get_ulong_prop(win, b"_NET_WM_STATE", 32) or []
+        return (skip_atom not in states) and (hidden_atom not in states)
+
     def count_workspace_windows(self):
         xlib, dpy = self.get()
         if not xlib or not dpy:
@@ -747,26 +802,10 @@ class _X11Client:
         cur = self._get_ulong_prop(root, b"_NET_CURRENT_DESKTOP", 1)
         if not cur:
             return 0
-        cur_ws = cur[0]
         clients = self._get_ulong_prop(root, b"_NET_CLIENT_LIST", 1024) or []
-        skip_atom = self._atoms.get(b"_NET_WM_STATE_SKIP_TASKBAR")
-        if skip_atom is None:
-            skip_atom = xlib.XInternAtom(dpy, b"_NET_WM_STATE_SKIP_TASKBAR", False)
-            self._atoms[b"_NET_WM_STATE_SKIP_TASKBAR"] = skip_atom
-        hidden_atom = self._atoms.get(b"_NET_WM_STATE_HIDDEN")
-        if hidden_atom is None:
-            hidden_atom = xlib.XInternAtom(dpy, b"_NET_WM_STATE_HIDDEN", False)
-            self._atoms[b"_NET_WM_STATE_HIDDEN"] = hidden_atom
-        count = 0
-        for win in clients:
-            ws = self._get_ulong_prop(win, b"_NET_WM_DESKTOP", 1)
-            if ws and ws[0] != cur_ws and ws[0] != 0xFFFFFFFF:
-                continue
-            states = self._get_ulong_prop(win, b"_NET_WM_STATE", 32) or []
-            if skip_atom in states or hidden_atom in states:
-                continue
-            count += 1
-        return count
+        skip_atom = self._intern_atom(xlib, dpy, b"_NET_WM_STATE_SKIP_TASKBAR")
+        hidden_atom = self._intern_atom(xlib, dpy, b"_NET_WM_STATE_HIDDEN")
+        return sum(1 for w in clients if self._is_visible_on_ws(w, cur[0], skip_atom, hidden_atom))
 
 
 class Bar(Gtk.Window):
@@ -1234,7 +1273,7 @@ class Bar(Gtk.Window):
         return d_str
 
     def _apply_width_tier(self, width):
-        tier = 0 if width >= 910 else (1 if width >= 780 else 2)
+        tier = _width_tier_for_width(width)
         if tier == self._width_tier:
             return
         self._width_tier = tier
@@ -1308,8 +1347,7 @@ class Bar(Gtk.Window):
             return
         pct = max(0.0, min(100.0, ((dt_tot - dt_idle) * 100.0) / dt_tot))
         txt = "%.0f%%" % pct
-        cls = "cpu-high" if pct >= 80.0 else ("cpu-warn" if pct >= 50.0 else "cpu-ok")
-        tip_cls, st_t = ("tip-ok", "Normal") if pct < 50.0 else (("tip-warn", "Elevated") if pct < 80.0 else ("tip-err", "High"))
+        cls, tip_cls, st_t = _cpu_style_for_pct(pct)
         if cls != self._cpu_cls:
             self.lb_cpu_ctx.remove_class(self._cpu_cls)
             self.lb_cpu_ctx.add_class(cls)
@@ -1343,6 +1381,36 @@ class Bar(Gtk.Window):
             self._mem_notify_ts = now
             send_mem_notification(pct, active_gb, lim_gb, critical=(target == NOTIFY_CRIT))
 
+    def _sync_mem_bar(self, view):
+        show_bar = bool(view["has_limit"]) and self._width_tier < 2
+        if not show_bar:
+            if self.mem_bar.get_visible():
+                self.mem_bar.hide()
+            return
+        if not self.mem_bar.get_visible():
+            self.mem_bar.show()
+        if view["frac"] != self._mem_frac:
+            self._mem_frac = view["frac"]
+            self.mem_bar.set_fraction(view["frac"])
+        self._check_mem_notify(view["pct"], view["a_gb"], view["l_gb"])
+
+    def _sync_mem_tooltip(self, view):
+        if view["has_limit"]:
+            act_str = "%.2f / %.2f GiB (%.1f%%)" % (view["a_gb"], view["l_gb"], view["pct"])
+        else:
+            act_str = "%.2f GiB" % view["a_gb"]
+        sig = (view["st_lbl"], view["st_cls"], act_str, "%.2f" % view["anon_gb"],
+               "%.2f" % view["act_file_gb"], "%.2f" % view["inact_gb"], "%.2f" % view["cur_gb"])
+        if sig == self._mem_sig:
+            return
+        self._mem_sig = sig
+        self._mem_tip_sub.set_text(view["st_lbl"])
+        self._set_tip_cls(self._mem_tip_sub, view["st_cls"])
+        self._mem_tip_vals["active"].set_text(act_str)
+        self._mem_tip_vals["anon"].set_text("%.2f GiB" % view["anon_gb"])
+        self._mem_tip_vals["cache"].set_text("%.2f / %.2f GiB" % (view["act_file_gb"], view["inact_gb"]))
+        self._mem_tip_vals["total"].set_text("%.2f GiB" % view["cur_gb"])
+
     def _update_mem(self):
         sample = read_mem()
         if sample is None:
@@ -1350,32 +1418,11 @@ class Bar(Gtk.Window):
         view = build_mem_view(sample, self._mem_level)
         self._set_mem_level_class(view["level"])
         self._has_mem_limit = bool(view["has_limit"])
-        if view["has_limit"] and self._width_tier < 2:
-            if not self.mem_bar.get_visible():
-                self.mem_bar.show()
-            if view["frac"] != self._mem_frac:
-                self._mem_frac = view["frac"]
-                self.mem_bar.set_fraction(view["frac"])
-            self._check_mem_notify(view["pct"], view["a_gb"], view["l_gb"])
-        elif self.mem_bar.get_visible():
-            self.mem_bar.hide()
+        self._sync_mem_bar(view)
         if view["text"] != self._mem_text:
             self._mem_text = view["text"]
             self.lb_mem_val.set_text(view["text"])
-        if view["has_limit"]:
-            act_str = "%.2f / %.2f GiB (%.1f%%)" % (view["a_gb"], view["l_gb"], view["pct"])
-        else:
-            act_str = "%.2f GiB" % view["a_gb"]
-        sig = (view["st_lbl"], view["st_cls"], act_str, "%.2f" % view["anon_gb"],
-               "%.2f" % view["act_file_gb"], "%.2f" % view["inact_gb"], "%.2f" % view["cur_gb"])
-        if sig != self._mem_sig:
-            self._mem_sig = sig
-            self._mem_tip_sub.set_text(view["st_lbl"])
-            self._set_tip_cls(self._mem_tip_sub, view["st_cls"])
-            self._mem_tip_vals["active"].set_text(act_str)
-            self._mem_tip_vals["anon"].set_text("%.2f GiB" % view["anon_gb"])
-            self._mem_tip_vals["cache"].set_text("%.2f / %.2f GiB" % (view["act_file_gb"], view["inact_gb"]))
-            self._mem_tip_vals["total"].set_text("%.2f GiB" % view["cur_gb"])
+        self._sync_mem_tooltip(view)
 
     def _apply_hidden(self, want_hidden):
         want_hidden = bool(want_hidden)
@@ -1478,28 +1525,34 @@ class Bar(Gtk.Window):
         xlib.XFlush(dpy)
         self._strut_sig = sig
 
-    def _update_world_time_tip(self):
+    def _resolve_current_tz(self):
         cur_tz = os.environ.get("TZ", "").strip()
-        if not cur_tz:
-            try:
-                with open("/etc/timezone", "r") as f:
-                    cur_tz = f.read().strip()
-            except OSError:
-                cur_tz = "UTC"
-        now_local = datetime.now().astimezone()
-        off = now_local.strftime("%z")
+        if cur_tz:
+            return cur_tz
+        try:
+            with open("/etc/timezone", "r") as f:
+                return f.read().strip() or "UTC"
+        except OSError:
+            return "UTC"
+
+    def _update_zone_row(self, cells, dt_z, is_cur):
+        c0, c1, c2, c3 = cells
+        self._set_tip_cls(c0, "tip-dot-on" if is_cur else "tip-dot-off")
+        self._set_tip_cls(c1, "tip-accent" if is_cur else "tip-key")
+        c2.set_text(dt_z.strftime("%H:%M:%S"))
+        self._set_tip_cls(c2, "tip-tot" if is_cur else "tip-val")
+        c3.set_text(dt_z.strftime("%m-%d"))
+
+    def _update_world_time_tip(self):
+        cur_tz = self._resolve_current_tz()
+        off = datetime.now().astimezone().strftime("%z")
         off_fmt = ("UTC%s:%s" % (off[:3], off[3:])) if len(off) == 5 else "UTC"
         self._time_tip_sub.set_text("● %s (%s)" % (cur_tz, off_fmt))
-        if ZoneInfo is not None:
-            now_utc = datetime.now(timezone.utc)
-            for (c0, c1, c2, c3), (_label, zname) in zip(self._time_tip_cells, self._zones):
-                dt_z = now_utc.astimezone(ZoneInfo(zname))
-                is_cur = (zname == cur_tz)
-                self._set_tip_cls(c0, "tip-dot-on" if is_cur else "tip-dot-off")
-                self._set_tip_cls(c1, "tip-accent" if is_cur else "tip-key")
-                c2.set_text(dt_z.strftime("%H:%M:%S"))
-                self._set_tip_cls(c2, "tip-tot" if is_cur else "tip-val")
-                c3.set_text(dt_z.strftime("%m-%d"))
+        if ZoneInfo is None:
+            return
+        now_utc = datetime.now(timezone.utc)
+        for cells, (_label, zname) in zip(self._time_tip_cells, self._zones):
+            self._update_zone_row(cells, now_utc.astimezone(ZoneInfo(zname)), zname == cur_tz)
 
     def _refresh_labels(self, delta_rx, delta_tx, dt, t_str, d_str):
         if t_str != self._time_text:
@@ -1584,10 +1637,7 @@ def set_xfconf_prop(xml_text, name, ptype, value):
     return xml_text.replace("  </property>\n</channel>", f"{new_line}\n  </property>\n</channel>", 1)
 
 
-def apply_instance(data_dir, label, accent, gtk_theme, xfwm4_theme, icon_theme, cursor_theme):
-    inst = label
-    xfconf_dir = os.path.join(data_dir, ".config", "xfce4", "xfconf", "xfce-perchannel-xml")
-
+def _update_xsettings(xfconf_dir, gtk_theme, icon_theme, cursor_theme):
     # 1. xsettings.xml
     os.makedirs(xfconf_dir, exist_ok=True)
     xset_path = os.path.join(xfconf_dir, "xsettings.xml")
@@ -1613,6 +1663,9 @@ def apply_instance(data_dir, label, accent, gtk_theme, xfwm4_theme, icon_theme, 
         xset = set_xfconf_prop(xset, k, t, v)
     write_lf(xset_path, xset)
 
+
+
+def _update_xfwm4(xfconf_dir, xfwm4_theme):
     # 2. xfwm4.xml
     xfwm_path = os.path.join(xfconf_dir, "xfwm4.xml")
     if os.path.isfile(xfwm_path):
@@ -1624,6 +1677,9 @@ def apply_instance(data_dir, label, accent, gtk_theme, xfwm4_theme, icon_theme, 
     xfwm = set_xfconf_prop(xfwm, "use_compositing", "bool", "false")
     write_lf(xfwm_path, xfwm)
 
+
+
+def _write_panel_config(data_dir, xfconf_dir):
     # 3. xfce4-panel.xml (确定性完整模板 + ElementTree 校验) + whiskermenu-1.rc + launcher-12
     import xml.etree.ElementTree as ET
     l11_dir = os.path.join(data_dir, ".config", "xfce4", "panel", "launcher-11")
@@ -1744,6 +1800,9 @@ def apply_instance(data_dir, label, accent, gtk_theme, xfwm4_theme, icon_theme, 
     with open(os.path.join(os.path.dirname(__file__), "panel_tips.py"), "r", encoding="utf-8") as tf:
         write_lf(os.path.join(data_dir, ".local", "bin", "panel-tips"), tf.read())
 
+
+
+def _write_gtk_css(data_dir, accent):
     # 4. gtk-3.0/gtk.css
     gtk_css = f"""/* Panel dark theme styling (34px height) */
 #xfce4-panel,
@@ -1898,6 +1957,9 @@ tooltip label {{
 """
     write_lf(os.path.join(data_dir, ".config", "gtk-3.0", "gtk.css"), gtk_css)
 
+
+
+def _write_statusbar_bundle(data_dir, label, accent):
     # 5. badge + panel-statusbar
     old_badge = os.path.join(data_dir, ".config", "goldcage-badge.json")
     if os.path.exists(old_badge):
@@ -1911,36 +1973,53 @@ tooltip label {{
     # 6. terminalrc
     write_lf(os.path.join(data_dir, ".config", "xfce4", "terminal", "terminalrc"), TERMINAL_RC)
 
-    # 7. Safe cache & .old cleanup (never touch .config, .local/share, .claude, .gemini, opt)
+
+
+def _dir_size_bytes(path):
+    total = 0
+    for r, _ds, fs in os.walk(path):
+        for fn in fs:
+            try:
+                total += os.path.getsize(os.path.join(r, fn))
+            except OSError:
+                pass
+    return total
+
+
+def _cleanup_entry(path):
+    try:
+        if os.path.isdir(path) and not os.path.islink(path):
+            size = _dir_size_bytes(path)
+            shutil.rmtree(path, ignore_errors=True)
+            return size
+        size = os.path.getsize(path)
+        os.remove(path)
+        return size
+    except OSError:
+        return 0
+
+
+def _cleanup_old_caches(data_dir):
     removed_old = 0
     for old_f in glob.glob(os.path.join(data_dir, ".local", "bin", "agy.*.old")):
         os.remove(old_f)
         removed_old += 1
-
     cache_dir = os.path.join(data_dir, ".cache")
     freed_bytes = 0
     if os.path.isdir(cache_dir):
-        for entry in os.listdir(cache_dir):
-            p = os.path.join(cache_dir, entry)
-            try:
-                if os.path.isdir(p) and not os.path.islink(p):
-                    for r, _ds, fs in os.walk(p):
-                        for fn in fs:
-                            try:
-                                freed_bytes += os.path.getsize(os.path.join(r, fn))
-                            except OSError:
-                                pass
-                    shutil.rmtree(p, ignore_errors=True)
-                else:
-                    try:
-                        freed_bytes += os.path.getsize(p)
-                    except OSError:
-                        pass
-                    os.remove(p)
-            except OSError:
-                pass
-    print(f"[{inst}] Styling applied. Removed {removed_old} .old files, cleared {freed_bytes / (1024*1024):.1f} MB old .cache.")
+        freed_bytes = sum(_cleanup_entry(os.path.join(cache_dir, e)) for e in os.listdir(cache_dir))
+    return removed_old, freed_bytes
 
+
+def apply_instance(data_dir, label, accent, gtk_theme, xfwm4_theme, icon_theme, cursor_theme):
+    xfconf_dir = os.path.join(data_dir, ".config", "xfce4", "xfconf", "xfce-perchannel-xml")
+    _update_xsettings(xfconf_dir, gtk_theme, icon_theme, cursor_theme)
+    _update_xfwm4(xfconf_dir, xfwm4_theme)
+    _write_panel_config(data_dir, xfconf_dir)
+    _write_gtk_css(data_dir, accent)
+    _write_statusbar_bundle(data_dir, label, accent)
+    removed_old, freed_bytes = _cleanup_old_caches(data_dir)
+    print(f"[{label}] Styling applied. Removed {removed_old} .old files, cleared {freed_bytes / (1024*1024):.1f} MB old .cache.")
 
 if __name__ == "__main__":
     import argparse

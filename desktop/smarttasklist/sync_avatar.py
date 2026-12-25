@@ -43,23 +43,30 @@ def find_file(src_dir, stems, exts):
     return None
 
 
+def _first_clean_line(path):
+    try:
+        with open(path, "r", encoding="utf-8-sig", errors="replace") as f:
+            for raw in f:
+                line = re.sub(r"[\r\n\t\x00-\x1f]+", " ", raw)
+                line = re.sub(r"\s+", " ", line).strip()
+                if line:
+                    return line[:64]
+    except OSError:
+        return ""
+    return ""
+
+
 def read_title(src_dir):
     if not os.path.isdir(src_dir):
         return DEFAULT_TITLE, "default", ""
     entries = {e.lower(): e for e in os.listdir(src_dir) if os.path.isfile(os.path.join(src_dir, e))}
     for name in TITLE_NAMES:
-        if name in entries:
-            orig = entries[name]
-            fp = os.path.join(src_dir, orig)
-            try:
-                with open(fp, "r", encoding="utf-8-sig", errors="replace") as f:
-                    for raw in f:
-                        line = re.sub(r"[\r\n\t\x00-\x1f]+", " ", raw)
-                        line = re.sub(r"\s+", " ", line).strip()
-                        if line:
-                            return line[:64], "custom", orig
-            except OSError:
-                pass
+        orig = entries.get(name)
+        if not orig:
+            continue
+        cleaned = _first_clean_line(os.path.join(src_dir, orig))
+        if cleaned:
+            return cleaned, "custom", orig
     return DEFAULT_TITLE, "default", ""
 
 
@@ -236,31 +243,104 @@ def update_index_html(web_dir, title, ver=""):
         pass
 
 
+def _safe_chmod(path, mode=0o644):
+    try:
+        os.chmod(path, mode)
+    except OSError:
+        pass
+
+
+def _resolve_targets(test_out):
+    if test_out:
+        os.makedirs(test_out, exist_ok=True)
+        return (
+            [os.path.join(test_out, "wallpaper.jpg")],
+            [test_out],
+            os.path.join(test_out, "avatar-preview.png"),
+            os.path.join(test_out, "avatar-state.json"),
+        )
+    return (
+        [
+            "/usr/share/backgrounds/desktop/wallpaper.jpg",
+            "/usr/local/share/notice/wallpaper.jpg",
+        ],
+        [
+            "/usr/share/selkies/web",
+            "/usr/share/selkies/www",
+            "/usr/share/selkies/web-notice",
+            "/usr/share/selkies/web-fixed",
+        ],
+        "/tmp/avatar-preview.png",
+        "/tmp/avatar-state.json",
+    )
+
+
+def _sync_user_badges(pb_128, base_pb, test_out):
+    badge_22 = make_rounded_badge(base_pb, 22)
+    badge_44 = make_rounded_badge(base_pb, 44)
+    if test_out:
+        pb_128.savev(os.path.join(test_out, "face.png"), "png", [], [])
+        badge_22.savev(os.path.join(test_out, "user-avatar-22.png"), "png", [], [])
+        badge_44.savev(os.path.join(test_out, "user-avatar-44.png"), "png", [], [])
+        return
+    if not os.path.isdir("/config"):
+        return
+    face_path = "/config/.face"
+    pb_128.savev(face_path, "png", [], [])
+    _safe_chmod(face_path)
+    _chown_user_path(face_path)
+    icon_dir = "/config/.local/share/icons/hicolor"
+    os.makedirs(icon_dir, exist_ok=True)
+    for d in ("/config/.local", "/config/.local/share", "/config/.local/share/icons", icon_dir):
+        _chown_user_path(d)
+    for sz, pb_b in ((22, badge_22), (44, badge_44)):
+        bp = os.path.join(icon_dir, f"user-avatar-{sz}.png")
+        pb_b.savev(bp, "png", [], [])
+        _safe_chmod(bp)
+        _chown_user_path(bp)
+
+
+def _sync_web_dir(wd, pb_64, pb_256, pb_512, ico_src, icon_mode, title):
+    if not os.path.isdir(wd):
+        return
+    pb_256.savev(os.path.join(wd, "icon.png"), "png", [], [])
+    if wd != "/usr/share/selkies/www":
+        pb_512.savev(os.path.join(wd, "icon-512.png"), "png", [], [])
+    ico_dst = os.path.join(wd, "favicon.ico")
+    if ico_src and icon_mode == "custom":
+        shutil.copyfile(ico_src, ico_dst)
+    else:
+        pb_64.savev(ico_dst, "ico", [], [])
+    ver = _icon_version(wd)
+    update_manifest(wd, title, ver)
+    update_index_html(wd, title, ver)
+    for fn in ("icon.png", "icon-512.png", "favicon.ico"):
+        fp = os.path.join(wd, fn)
+        if os.path.exists(fp):
+            _safe_chmod(fp)
+
+
+def _write_state(state_path, bg_mode, icon_mode, bg_src, icon_src, title, title_mode, title_file):
+    state = {
+        "bg_mode": bg_mode,
+        "icon_mode": icon_mode,
+        "bg_file": os.path.basename(bg_src) if bg_src else "",
+        "icon_file": os.path.basename(icon_src) if icon_src else "",
+        "title": title,
+        "title_mode": title_mode,
+        "title_file": title_file,
+    }
+    with open(state_path, "w", encoding="utf-8", newline="\n") as f:
+        json.dump(state, f, ensure_ascii=False)
+    _safe_chmod(state_path)
+
+
 def sync(src_dir, test_out=None):
     bg_src = find_file(src_dir, BG_NAMES, IMG_EXTS)
     icon_src = find_file(src_dir, ICON_NAMES, IMG_EXTS)
     ico_src = find_file(src_dir, ("favicon",), (".ico",))
     title, title_mode, title_file = read_title(src_dir)
-
-    if test_out:
-        os.makedirs(test_out, exist_ok=True)
-        bg_targets = [os.path.join(test_out, "wallpaper.jpg")]
-        web_dirs = [test_out]
-        preview_path = os.path.join(test_out, "avatar-preview.png")
-        state_path = os.path.join(test_out, "avatar-state.json")
-    else:
-        bg_targets = [
-            "/usr/share/backgrounds/desktop/wallpaper.jpg",
-            "/usr/local/share/notice/wallpaper.jpg",
-        ]
-        web_dirs = [
-            "/usr/share/selkies/web",
-            "/usr/share/selkies/www",
-            "/usr/share/selkies/web-notice",
-            "/usr/share/selkies/web-fixed",
-        ]
-        preview_path = "/tmp/avatar-preview.png"
-        state_path = "/tmp/avatar-state.json"
+    bg_targets, web_dirs, preview_path, state_path = _resolve_targets(test_out)
 
     if bg_src:
         make_custom_bg(bg_src, bg_targets)
@@ -282,80 +362,11 @@ def sync(src_dir, test_out=None):
     pb_64 = base_pb.scale_simple(64, 64, GdkPixbuf.InterpType.HYPER)
 
     pb_128.savev(preview_path, "png", [], [])
-    try:
-        os.chmod(preview_path, 0o644)
-    except OSError:
-        pass
-
-    badge_22 = make_rounded_badge(base_pb, 22)
-    badge_44 = make_rounded_badge(base_pb, 44)
-    if test_out:
-        pb_128.savev(os.path.join(test_out, "face.png"), "png", [], [])
-        badge_22.savev(os.path.join(test_out, "user-avatar-22.png"), "png", [], [])
-        badge_44.savev(os.path.join(test_out, "user-avatar-44.png"), "png", [], [])
-    elif os.path.isdir("/config"):
-        face_path = "/config/.face"
-        pb_128.savev(face_path, "png", [], [])
-        try:
-            os.chmod(face_path, 0o644)
-        except OSError:
-            pass
-        _chown_user_path(face_path)
-        icon_dir = "/config/.local/share/icons/hicolor"
-        os.makedirs(icon_dir, exist_ok=True)
-        for d in (
-            "/config/.local",
-            "/config/.local/share",
-            "/config/.local/share/icons",
-            icon_dir,
-        ):
-            _chown_user_path(d)
-        for sz, pb_b in ((22, badge_22), (44, badge_44)):
-            bp = os.path.join(icon_dir, f"user-avatar-{sz}.png")
-            pb_b.savev(bp, "png", [], [])
-            try:
-                os.chmod(bp, 0o644)
-            except OSError:
-                pass
-            _chown_user_path(bp)
-
+    _safe_chmod(preview_path)
+    _sync_user_badges(pb_128, base_pb, test_out)
     for wd in web_dirs:
-        if not os.path.isdir(wd):
-            continue
-        pb_256.savev(os.path.join(wd, "icon.png"), "png", [], [])
-        if wd != "/usr/share/selkies/www":
-            pb_512.savev(os.path.join(wd, "icon-512.png"), "png", [], [])
-        ico_dst = os.path.join(wd, "favicon.ico")
-        if ico_src and icon_mode == "custom":
-            shutil.copyfile(ico_src, ico_dst)
-        else:
-            pb_64.savev(ico_dst, "ico", [], [])
-        ver = _icon_version(wd)
-        update_manifest(wd, title, ver)
-        update_index_html(wd, title, ver)
-        for fn in ("icon.png", "icon-512.png", "favicon.ico"):
-            fp = os.path.join(wd, fn)
-            if os.path.exists(fp):
-                try:
-                    os.chmod(fp, 0o644)
-                except OSError:
-                    pass
-
-    state = {
-        "bg_mode": bg_mode,
-        "icon_mode": icon_mode,
-        "bg_file": os.path.basename(bg_src) if bg_src else "",
-        "icon_file": os.path.basename(icon_src) if icon_src else "",
-        "title": title,
-        "title_mode": title_mode,
-        "title_file": title_file,
-    }
-    with open(state_path, "w", encoding="utf-8", newline="\n") as f:
-        json.dump(state, f, ensure_ascii=False)
-    try:
-        os.chmod(state_path, 0o644)
-    except OSError:
-        pass
+        _sync_web_dir(wd, pb_64, pb_256, pb_512, ico_src, icon_mode, title)
+    _write_state(state_path, bg_mode, icon_mode, bg_src, icon_src, title, title_mode, title_file)
 
 
 if __name__ == "__main__":

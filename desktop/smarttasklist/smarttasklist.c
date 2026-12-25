@@ -1,3 +1,4 @@
+#include "tasklist_layout.h"
 #include <gtk/gtk.h>
 #include <gio/gdesktopappinfo.h>
 #include <libxfce4panel/libxfce4panel.h>
@@ -147,32 +148,28 @@ smart_task_box_update_states(SmartTaskBox *box)
 }
 
 static GDesktopAppInfo *
-try_desktop_id(const gchar *id)
+load_desktop_info(const gchar *name)
 {
-    if (!id || !*id) return NULL;
-    gchar *low = g_ascii_strdown(id, -1);
-    const gchar *mapped = low;
-    if (g_strcmp0(low, "antigravity") == 0 || g_strcmp0(low, "antigravity-ide") == 0)
-        mapped = "antigravity-ide";
-    else if (g_strcmp0(low, "google-chrome") == 0 || g_strcmp0(low, "google-chrome-stable") == 0)
-        mapped = "google-chrome";
-    else if (g_strcmp0(low, "claude") == 0 || g_strcmp0(low, "claude-desktop") == 0)
-        mapped = "claude-desktop";
-    else if (g_strcmp0(low, "xfce4-terminal") == 0)
-        mapped = "xfce4-terminal";
-    else if (g_strcmp0(low, "thunar") == 0)
-        mapped = "thunar";
-
-    gchar *desk = g_str_has_suffix(mapped, ".desktop")
-        ? g_strdup(mapped)
-        : g_strdup_printf("%s.desktop", mapped);
+    gchar *desk = g_str_has_suffix(name, ".desktop")
+        ? g_strdup(name)
+        : g_strdup_printf("%s.desktop", name);
     GDesktopAppInfo *info = g_desktop_app_info_new(desk);
     g_free(desk);
-    if (!info && g_strcmp0(mapped, id) != 0) {
-        desk = g_strdup_printf("%s.desktop", id);
-        info = g_desktop_app_info_new(desk);
-        g_free(desk);
-    }
+    return info;
+}
+
+static GDesktopAppInfo *
+try_desktop_id(const gchar *id)
+{
+    if (!id || !*id)
+        return NULL;
+    gchar *low = g_ascii_strdown(id, -1);
+    const gchar *mapped = smart_task_normalize_desktop_id(low);
+    GDesktopAppInfo *info = mapped ? load_desktop_info(mapped) : NULL;
+    if (!info && g_strcmp0(mapped, "com.anthropic.Claude") == 0)
+        info = load_desktop_info("claude-desktop");
+    if (!info && g_strcmp0(mapped, id) != 0)
+        info = load_desktop_info(id);
     g_free(low);
     return info;
 }
@@ -350,72 +347,67 @@ on_act_close(GtkMenuItem *mi G_GNUC_UNUSED, gpointer user_data)
     xfw_window_close(win, gtk_get_current_event_time(), NULL);
 }
 
-static GtkWidget *
-build_window_action_menu(SmartTaskItem *it)
+static void
+append_separator(GtkWidget *menu)
 {
-    XfwWindow *win = it->win;
-    GtkWidget *menu = gtk_menu_new();
-    g_object_set_data_full(G_OBJECT(menu), "xfw-win", g_object_ref(win), g_object_unref);
+    GtkWidget *sep = gtk_separator_menu_item_new();
+    gtk_widget_show(sep);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep);
+}
 
-    XfwWindowCapabilities caps = xfw_window_get_capabilities(win);
-    gboolean is_min = xfw_window_is_minimized(win);
-    gboolean is_max = xfw_window_is_maximized(win);
-    gboolean is_above = xfw_window_is_above(win);
-    gboolean is_pinned = xfw_window_is_pinned(win);
-
-    /* Launch New Instance */
+static void
+append_launch_item(GtkWidget *menu, XfwWindow *win)
+{
     GDesktopAppInfo *info = find_app_info_for_window(win);
-    if (info != NULL) {
-        GtkWidget *mi = make_action_item("Launch New Instance", "list-add-symbolic", TRUE);
-        g_signal_connect_data(mi, "activate", G_CALLBACK(on_launch_new_instance),
-                              info, on_app_info_notify, 0);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
-        GtkWidget *sep0 = gtk_separator_menu_item_new();
-        gtk_widget_show(sep0);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep0);
-    }
+    if (info == NULL)
+        return;
+    GtkWidget *mi = make_action_item("Launch New Instance", "list-add-symbolic", TRUE);
+    g_signal_connect_data(mi, "activate", G_CALLBACK(on_launch_new_instance),
+                          info, on_app_info_notify, 0);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi);
+    append_separator(menu);
+}
 
-    /* Minimize / Unminimize */
-    gboolean can_min = is_min ? ((caps & XFW_WINDOW_CAPABILITIES_CAN_UNMINIMIZE) != 0)
-                              : ((caps & XFW_WINDOW_CAPABILITIES_CAN_MINIMIZE) != 0);
+static void
+append_window_state_items(GtkWidget *menu, XfwWindow *win, XfwWindowCapabilities caps,
+                          gboolean is_min, gboolean is_max)
+{
+    gboolean can_min = (caps & (is_min ? XFW_WINDOW_CAPABILITIES_CAN_UNMINIMIZE
+                                       : XFW_WINDOW_CAPABILITIES_CAN_MINIMIZE)) != 0;
     GtkWidget *mi_min = make_action_item(is_min ? "Unminimize" : "Minimize",
                                          "window-minimize-symbolic", can_min);
     g_signal_connect(mi_min, "activate", G_CALLBACK(on_act_minimize), win);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_min);
 
-    /* Maximize / Unmaximize */
-    gboolean can_max = is_max ? ((caps & XFW_WINDOW_CAPABILITIES_CAN_UNMAXIMIZE) != 0)
-                              : ((caps & XFW_WINDOW_CAPABILITIES_CAN_MAXIMIZE) != 0);
+    gboolean can_max = (caps & (is_max ? XFW_WINDOW_CAPABILITIES_CAN_UNMAXIMIZE
+                                       : XFW_WINDOW_CAPABILITIES_CAN_MAXIMIZE)) != 0;
     GtkWidget *mi_max = make_action_item(is_max ? "Unmaximize" : "Maximize",
                                          is_max ? "window-restore-symbolic" : "window-maximize-symbolic",
                                          can_max);
     g_signal_connect(mi_max, "activate", G_CALLBACK(on_act_maximize), win);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_max);
 
-    /* Move */
-    gboolean can_move = ((caps & XFW_WINDOW_CAPABILITIES_CAN_MOVE) != 0) && !is_max && !is_min;
-    GtkWidget *mi_move = make_action_item("Move", "transform-move-symbolic", can_move);
+    gboolean movable = !is_max && !is_min;
+    GtkWidget *mi_move = make_action_item("Move", "transform-move-symbolic",
+                                          ((caps & XFW_WINDOW_CAPABILITIES_CAN_MOVE) != 0) && movable);
     g_signal_connect(mi_move, "activate", G_CALLBACK(on_act_move), win);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_move);
 
-    /* Resize */
-    gboolean can_resize = ((caps & XFW_WINDOW_CAPABILITIES_CAN_RESIZE) != 0) && !is_max && !is_min;
-    GtkWidget *mi_res = make_action_item("Resize", "gc-window-resize-symbolic", can_resize);
+    GtkWidget *mi_res = make_action_item("Resize", "gc-window-resize-symbolic",
+                                         ((caps & XFW_WINDOW_CAPABILITIES_CAN_RESIZE) != 0) && movable);
     g_signal_connect(mi_res, "activate", G_CALLBACK(on_act_resize), win);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_res);
+}
 
-    GtkWidget *sep1 = gtk_separator_menu_item_new();
-    gtk_widget_show(sep1);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep1);
-
-    /* Always on Top */
+static void
+append_layer_radio_items(GtkWidget *menu, XfwWindow *win, gboolean is_above, gboolean is_pinned)
+{
     GtkWidget *mi_above = gtk_check_menu_item_new_with_label("Always on Top");
     gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(mi_above), is_above);
     g_signal_connect(mi_above, "toggled", G_CALLBACK(on_act_above_toggled), win);
     gtk_widget_show(mi_above);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_above);
 
-    /* Sticky / Workspace */
     GtkWidget *mi_pin = gtk_radio_menu_item_new_with_label(NULL, "Always on Visible Workspace");
     GtkWidget *mi_unpin = gtk_radio_menu_item_new_with_label_from_widget(
         GTK_RADIO_MENU_ITEM(mi_pin), "Only on This Workspace");
@@ -427,67 +419,131 @@ build_window_action_menu(SmartTaskItem *it)
     gtk_widget_show(mi_unpin);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_pin);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_unpin);
+}
 
-    /* Workspace moves */
-    XfwWorkspace *cur_ws = xfw_window_get_workspace(win);
-    XfwWorkspaceGroup *grp = cur_ws ? xfw_workspace_get_workspace_group(cur_ws) : NULL;
-    GList *all_ws = grp ? xfw_workspace_group_list_workspaces(grp) : NULL;
-    if (grp != NULL && g_list_length(all_ws) > 1 && !is_pinned && cur_ws != NULL) {
-        const struct {
-            XfwDirection dir;
-            const gchar *label;
-            const gchar *icon;
-        } dirs[] = {
-            { XFW_DIRECTION_LEFT,  "Move to Workspace Left",  "go-previous-symbolic" },
-            { XFW_DIRECTION_RIGHT, "Move to Workspace Right", "go-next-symbolic" },
-            { XFW_DIRECTION_UP,    "Move to Workspace Up",    "go-up-symbolic" },
-            { XFW_DIRECTION_DOWN,  "Move to Workspace Down",  "go-down-symbolic" },
-        };
-        for (gsize i = 0; i < G_N_ELEMENTS(dirs); i++) {
-            XfwWorkspace *nb = xfw_workspace_get_neighbor(cur_ws, dirs[i].dir);
-            if (nb != NULL) {
-                GtkWidget *mi_d = make_action_item(dirs[i].label, dirs[i].icon, TRUE);
-                g_object_set_data_full(G_OBJECT(mi_d), "target-ws", g_object_ref(nb), g_object_unref);
-                g_signal_connect(mi_d, "activate", G_CALLBACK(on_act_move_to_ws), win);
-                gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_d);
-            }
-        }
-
-        GtkWidget *mi_other = make_action_item("Move to Another Workspace", "view-grid-symbolic", TRUE);
-        GtkWidget *sub = gtk_menu_new();
-        for (GList *l = all_ws; l != NULL; l = l->next) {
-            XfwWorkspace *tws = XFW_WORKSPACE(l->data);
-            const gchar *wname = xfw_workspace_get_name(tws);
-            gchar buf[64];
-            if (wname == NULL || wname[0] == '\0') {
-                g_snprintf(buf, sizeof(buf), "Workspace %u", xfw_workspace_get_number(tws) + 1);
-                wname = buf;
-            }
-            GtkWidget *si = gtk_menu_item_new_with_label(wname);
-            if (tws == cur_ws) {
-                gtk_widget_set_sensitive(si, FALSE);
-            } else {
-                g_object_set_data_full(G_OBJECT(si), "target-ws", g_object_ref(tws), g_object_unref);
-                g_signal_connect(si, "activate", G_CALLBACK(on_act_move_to_ws), win);
-            }
-            gtk_widget_show(si);
-            gtk_menu_shell_append(GTK_MENU_SHELL(sub), si);
-        }
-        gtk_menu_item_set_submenu(GTK_MENU_ITEM(mi_other), sub);
-        gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_other);
+static GtkWidget *
+make_ws_target_item(XfwWindow *win, XfwWorkspace *tws, gboolean is_current)
+{
+    const gchar *wname = xfw_workspace_get_name(tws);
+    gchar buf[64];
+    if (wname == NULL || wname[0] == 0) {
+        g_snprintf(buf, sizeof(buf), "Workspace %u", xfw_workspace_get_number(tws) + 1);
+        wname = buf;
     }
+    GtkWidget *si = gtk_menu_item_new_with_label(wname);
+    if (is_current) {
+        gtk_widget_set_sensitive(si, FALSE);
+    } else {
+        g_object_set_data_full(G_OBJECT(si), "target-ws", g_object_ref(tws), g_object_unref);
+        g_signal_connect(si, "activate", G_CALLBACK(on_act_move_to_ws), win);
+    }
+    gtk_widget_show(si);
+    return si;
+}
 
-    GtkWidget *sep2 = gtk_separator_menu_item_new();
-    gtk_widget_show(sep2);
-    gtk_menu_shell_append(GTK_MENU_SHELL(menu), sep2);
+static void
+append_ws_direction_items(GtkWidget *menu, XfwWindow *win, XfwWorkspace *cur_ws)
+{
+    static const struct {
+        XfwDirection dir;
+        const gchar *label;
+        const gchar *icon;
+    } dirs[] = {
+        { XFW_DIRECTION_LEFT,  "Move to Workspace Left",  "go-previous-symbolic" },
+        { XFW_DIRECTION_RIGHT, "Move to Workspace Right", "go-next-symbolic" },
+        { XFW_DIRECTION_UP,    "Move to Workspace Up",    "go-up-symbolic" },
+        { XFW_DIRECTION_DOWN,  "Move to Workspace Down",  "go-down-symbolic" },
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(dirs); i++) {
+        XfwWorkspace *nb = xfw_workspace_get_neighbor(cur_ws, dirs[i].dir);
+        if (nb == NULL)
+            continue;
+        GtkWidget *mi_d = make_action_item(dirs[i].label, dirs[i].icon, TRUE);
+        g_object_set_data_full(G_OBJECT(mi_d), "target-ws", g_object_ref(nb), g_object_unref);
+        g_signal_connect(mi_d, "activate", G_CALLBACK(on_act_move_to_ws), win);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_d);
+    }
+}
 
-    /* Close */
-    gboolean can_close = TRUE;
-    GtkWidget *mi_close = make_action_item("Close", "window-close-symbolic", can_close);
+static void
+append_workspace_move_items(GtkWidget *menu, XfwWindow *win, gboolean is_pinned)
+{
+    XfwWorkspace *cur_ws = xfw_window_get_workspace(win);
+    if (is_pinned || cur_ws == NULL)
+        return;
+    XfwWorkspaceGroup *grp = xfw_workspace_get_workspace_group(cur_ws);
+    if (grp == NULL)
+        return;
+    GList *all_ws = xfw_workspace_group_list_workspaces(grp);
+    if (g_list_length(all_ws) <= 1)
+        return;
+    append_ws_direction_items(menu, win, cur_ws);
+    GtkWidget *mi_other = make_action_item("Move to Another Workspace", "view-grid-symbolic", TRUE);
+    GtkWidget *sub = gtk_menu_new();
+    for (GList *l = all_ws; l != NULL; l = l->next) {
+        XfwWorkspace *tws = XFW_WORKSPACE(l->data);
+        gtk_menu_shell_append(GTK_MENU_SHELL(sub), make_ws_target_item(win, tws, tws == cur_ws));
+    }
+    gtk_menu_item_set_submenu(GTK_MENU_ITEM(mi_other), sub);
+    gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_other);
+}
+
+static void
+append_close_item(GtkWidget *menu, XfwWindow *win)
+{
+    GtkWidget *mi_close = make_action_item("Close", "window-close-symbolic", TRUE);
     g_signal_connect(mi_close, "activate", G_CALLBACK(on_act_close), win);
     gtk_menu_shell_append(GTK_MENU_SHELL(menu), mi_close);
+}
 
+static GtkWidget *
+build_window_action_menu(SmartTaskItem *it)
+{
+    XfwWindow *win = it->win;
+    GtkWidget *menu = gtk_menu_new();
+    g_object_set_data_full(G_OBJECT(menu), "xfw-win", g_object_ref(win), g_object_unref);
+
+    XfwWindowCapabilities caps = xfw_window_get_capabilities(win);
+    gboolean is_min = xfw_window_is_minimized(win);
+    gboolean is_max = xfw_window_is_maximized(win);
+    append_launch_item(menu, win);
+    append_window_state_items(menu, win, caps, is_min, is_max);
+    append_separator(menu);
+    append_layer_radio_items(menu, win, xfw_window_is_above(win), xfw_window_is_pinned(win));
+    append_workspace_move_items(menu, win, xfw_window_is_pinned(win));
+    append_separator(menu);
+    append_close_item(menu, win);
     return menu;
+}
+
+static void
+toggle_window_activation(SmartTaskItem *it, guint32 ev_time)
+{
+    if (xfw_window_is_active(it->win) && !xfw_window_is_minimized(it->win)) {
+        xfw_window_set_minimized(it->win, TRUE, NULL);
+        return;
+    }
+    if (xfw_window_is_minimized(it->win))
+        xfw_window_set_minimized(it->win, FALSE, NULL);
+    GList *seats = xfw_screen_get_seats(it->box->screen);
+    XfwSeat *seat = seats ? XFW_SEAT(seats->data) : NULL;
+    xfw_window_activate(it->win, seat, ev_time, NULL);
+}
+
+static void
+popup_task_menu(GtkWidget *btn, GdkEventButton *ev, SmartTaskItem *it)
+{
+    GtkWidget *menu = build_window_action_menu(it);
+    if (menu == NULL)
+        return;
+    MenuDestroyCtx *ctx = g_new0(MenuDestroyCtx, 1);
+    ctx->menu = menu;
+    xfce_panel_plugin_register_menu(it->box->plugin, GTK_MENU(menu));
+    g_signal_connect(menu, "deactivate", G_CALLBACK(on_menu_deactivate), ctx);
+    g_signal_connect(menu, "destroy", G_CALLBACK(on_menu_destroyed_cb), ctx);
+    gtk_menu_popup_at_widget(GTK_MENU(menu), btn,
+                             GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
+                             (GdkEvent *)ev);
 }
 
 static gboolean
@@ -496,35 +552,14 @@ on_task_btn_press(GtkWidget *btn, GdkEventButton *ev, gpointer user_data)
     SmartTaskItem *it = (SmartTaskItem *)user_data;
     if (ev->type != GDK_BUTTON_PRESS)
         return FALSE;
-
     if (ev->button == 1) {
-        if (xfw_window_is_active(it->win) && !xfw_window_is_minimized(it->win)) {
-            xfw_window_set_minimized(it->win, TRUE, NULL);
-        } else {
-            if (xfw_window_is_minimized(it->win))
-                xfw_window_set_minimized(it->win, FALSE, NULL);
-            GList *seats = xfw_screen_get_seats(it->box->screen);
-            XfwSeat *seat = seats ? XFW_SEAT(seats->data) : NULL;
-            xfw_window_activate(it->win, seat, ev->time, NULL);
-        }
+        toggle_window_activation(it, ev->time);
         return TRUE;
     }
-
     if (ev->button == 3) {
-        GtkWidget *menu = build_window_action_menu(it);
-        if (menu != NULL) {
-            MenuDestroyCtx *ctx = g_new0(MenuDestroyCtx, 1);
-            ctx->menu = menu;
-            xfce_panel_plugin_register_menu(it->box->plugin, GTK_MENU(menu));
-            g_signal_connect(menu, "deactivate", G_CALLBACK(on_menu_deactivate), ctx);
-            g_signal_connect(menu, "destroy", G_CALLBACK(on_menu_destroyed_cb), ctx);
-            gtk_menu_popup_at_widget(GTK_MENU(menu), btn,
-                                     GDK_GRAVITY_SOUTH_WEST, GDK_GRAVITY_NORTH_WEST,
-                                     (GdkEvent *)ev);
-        }
+        popup_task_menu(btn, ev, it);
         return TRUE;
     }
-
     if (ev->button == 2) {
         xfw_window_close(it->win, ev->time, NULL);
         return TRUE;
@@ -532,21 +567,38 @@ on_task_btn_press(GtkWidget *btn, GdkEventButton *ev, gpointer user_data)
     return FALSE;
 }
 
+static gint
+smooth_scroll_step(gdouble dx, gdouble dy)
+{
+    if (dy > 0.0 || dx > 0.0)
+        return 1;
+    if (dy < 0.0 || dx < 0.0)
+        return -1;
+    return 0;
+}
+
+static gint
+extract_scroll_step(GdkEventScroll *ev)
+{
+    switch (ev->direction) {
+    case GDK_SCROLL_DOWN:
+    case GDK_SCROLL_RIGHT:
+        return 1;
+    case GDK_SCROLL_UP:
+    case GDK_SCROLL_LEFT:
+        return -1;
+    case GDK_SCROLL_SMOOTH:
+        return smooth_scroll_step(ev->delta_x, ev->delta_y);
+    default:
+        return 0;
+    }
+}
+
 static gboolean
 on_task_scroll(GtkWidget *w G_GNUC_UNUSED, GdkEventScroll *ev, gpointer user_data)
 {
     SmartTaskBox *box = (SmartTaskBox *)user_data;
-    gint step = 0;
-    if (ev->direction == GDK_SCROLL_DOWN || ev->direction == GDK_SCROLL_RIGHT)
-        step = 1;
-    else if (ev->direction == GDK_SCROLL_UP || ev->direction == GDK_SCROLL_LEFT)
-        step = -1;
-    else if (ev->direction == GDK_SCROLL_SMOOTH) {
-        if (ev->delta_y > 0.0 || ev->delta_x > 0.0)
-            step = 1;
-        else if (ev->delta_y < 0.0 || ev->delta_x < 0.0)
-            step = -1;
-    }
+    gint step = extract_scroll_step(ev);
     if (step == 0)
         return FALSE;
 
@@ -554,15 +606,14 @@ on_task_scroll(GtkWidget *w G_GNUC_UNUSED, GdkEventScroll *ev, gpointer user_dat
     gint active_idx = -1;
     for (GList *l = box->items; l != NULL; l = l->next) {
         SmartTaskItem *it = (SmartTaskItem *)l->data;
-        if (!gtk_widget_get_visible(it->btn)) continue;
+        if (!gtk_widget_get_visible(it->btn))
+            continue;
         if (xfw_window_is_active(it->win))
             active_idx = (gint)vis->len;
         g_ptr_array_add(vis, it);
     }
-    if (vis->len > 0) {
-        gint next_idx = (step > 0)
-            ? ((active_idx + 1) % (gint)vis->len)
-            : ((active_idx <= 0) ? ((gint)vis->len - 1) : (active_idx - 1));
+    gint next_idx = smart_task_next_index((gint)vis->len, active_idx, step);
+    if (next_idx >= 0) {
         SmartTaskItem *target = (SmartTaskItem *)g_ptr_array_index(vis, next_idx);
         if (xfw_window_is_minimized(target->win))
             xfw_window_set_minimized(target->win, FALSE, NULL);
@@ -729,6 +780,21 @@ write_state_json(const gchar *mode, gint box_w, gint avail, GPtrArray *vis)
 }
 
 static void
+apply_item_layout_style(SmartTaskItem *it, gboolean icon_only)
+{
+    GtkStyleContext *ctx = gtk_widget_get_style_context(it->btn);
+    if (icon_only) {
+        gtk_widget_hide(it->lbl);
+        gtk_widget_set_halign(it->hbox, GTK_ALIGN_CENTER);
+        gtk_style_context_add_class(ctx, "icon-only");
+    } else {
+        gtk_widget_show(it->lbl);
+        gtk_widget_set_halign(it->hbox, GTK_ALIGN_FILL);
+        gtk_style_context_remove_class(ctx, "icon-only");
+    }
+}
+
+static void
 smart_task_box_size_allocate(GtkWidget *widget, GtkAllocation *alloc)
 {
     SmartTaskBox *box = (SmartTaskBox *)widget;
@@ -741,93 +807,42 @@ smart_task_box_size_allocate(GtkWidget *widget, GtkAllocation *alloc)
             g_ptr_array_add(vis, it);
     }
 
-    guint n = vis->len;
-    if (n == 0) {
-        box->icon_only = FALSE;
-        write_state_json("hug", alloc->width, alloc->width, vis);
-        g_ptr_array_free(vis, TRUE);
-        return;
-    }
+    gint n = (gint)vis->len;
+    gint avail = MAX(0, alloc->width);
+    gint icon_flag = box->icon_only ? 1 : 0;
+    SmartLayoutMode mode = SMART_LAYOUT_HUG;
 
-    gint gaps = (gint)(n - 1) * TASK_GAP;
-    gint avail = MAX(0, alloc->width - gaps);
-    gdouble per_btn = (gdouble)avail / (gdouble)n;
+    if (n > 0) {
+        gint *nat_arr = g_new(gint, n);
+        gint *out_arr = g_new(gint, n);
+        for (gint i = 0; i < n; i++)
+            nat_arr[i] = ((SmartTaskItem *)g_ptr_array_index(vis, i))->nat_w;
 
-    if (!box->icon_only && per_btn < ICON_ONLY_ENTER_W)
-        box->icon_only = TRUE;
-    else if (box->icon_only && per_btn >= ICON_ONLY_EXIT_W)
-        box->icon_only = FALSE;
+        mode = smart_task_compute_layout(
+            nat_arr, n, alloc->width, TASK_GAP,
+            ICON_ONLY_ENTER_W, ICON_ONLY_EXIT_W,
+            ICON_ONLY_BTN_MIN, ICON_ONLY_BTN_MAX,
+            44, TASK_MAX_W,
+            &icon_flag, out_arr, &avail);
+        box->icon_only = (icon_flag != 0);
 
-    const gchar *mode = "hug";
-    if (box->icon_only) {
-        mode = "icon_only";
-        gint bw = CLAMP(avail / (gint)n, ICON_ONLY_BTN_MIN, ICON_ONLY_BTN_MAX);
-        for (guint i = 0; i < n; i++) {
+        gint x = alloc->x;
+        gint bh = MAX(1, alloc->height - 2);
+        for (gint i = 0; i < n; i++) {
             SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-            it->alloc_w = bw;
-            gtk_widget_hide(it->lbl);
-            gtk_widget_set_halign(it->hbox, GTK_ALIGN_CENTER);
-            gtk_style_context_add_class(gtk_widget_get_style_context(it->btn), "icon-only");
+            it->alloc_w = out_arr[i];
+            apply_item_layout_style(it, box->icon_only);
+            GtkAllocation ca = { x, alloc->y + 1, it->alloc_w, bh };
+            gtk_widget_size_allocate(it->btn, &ca);
+            x += it->alloc_w + TASK_GAP;
         }
+        g_free(nat_arr);
+        g_free(out_arr);
     } else {
-        gint sum_nat = 0;
-        for (guint i = 0; i < n; i++) {
-            SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-            gtk_widget_show(it->lbl);
-            gtk_widget_set_halign(it->hbox, GTK_ALIGN_FILL);
-            gtk_style_context_remove_class(gtk_widget_get_style_context(it->btn), "icon-only");
-            sum_nat += it->nat_w;
-        }
-        if (sum_nat <= avail) {
-            mode = "hug";
-            for (guint i = 0; i < n; i++) {
-                SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-                it->alloc_w = it->nat_w;
-            }
-        } else {
-            mode = "compress";
-            gint lo = 44, hi = TASK_MAX_W, best = 44;
-            while (lo <= hi) {
-                gint mid = (lo + hi) / 2;
-                gint s = 0;
-                for (guint i = 0; i < n; i++) {
-                    SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-                    s += MIN(it->nat_w, mid);
-                }
-                if (s <= avail) {
-                    best = mid;
-                    lo = mid + 1;
-                } else {
-                    hi = mid - 1;
-                }
-            }
-            gint used = 0;
-            for (guint i = 0; i < n; i++) {
-                SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-                it->alloc_w = MIN(it->nat_w, best);
-                used += it->alloc_w;
-            }
-            gint rem = avail - used;
-            for (guint i = 0; i < n && rem > 0; i++) {
-                SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-                if (it->alloc_w < it->nat_w) {
-                    it->alloc_w++;
-                    rem--;
-                }
-            }
-        }
+        box->icon_only = FALSE;
     }
 
-    gint x = alloc->x;
-    gint bh = MAX(1, alloc->height - 2);
-    for (guint i = 0; i < n; i++) {
-        SmartTaskItem *it = (SmartTaskItem *)g_ptr_array_index(vis, i);
-        GtkAllocation ca = { x, alloc->y + 1, it->alloc_w, bh };
-        gtk_widget_size_allocate(it->btn, &ca);
-        x += it->alloc_w + TASK_GAP;
-    }
-
-    write_state_json(mode, alloc->width, avail, vis);
+    write_state_json(smart_layout_mode_name(mode), alloc->width, avail, vis);
     g_ptr_array_free(vis, TRUE);
 }
 
